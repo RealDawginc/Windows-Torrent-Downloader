@@ -14,6 +14,8 @@ pub struct Settings {
     pub notifications: bool,
     /// Keep sharing torrents after they finish.
     pub seed: bool,
+    /// Delete a torrent with its files once its game is installed.
+    pub clean_up: bool,
     /// Empty means the Windows Downloads folder; filled in when loaded.
     pub download_folder: PathBuf,
     pub download_limit_kbps: Option<u32>,
@@ -28,6 +30,7 @@ impl Default for Settings {
             smooth_scrolling: true,
             notifications: true,
             seed: false,
+            clean_up: false,
             download_folder: PathBuf::new(),
             download_limit_kbps: None,
             upload_limit_kbps: None,

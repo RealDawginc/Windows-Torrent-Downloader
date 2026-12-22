@@ -253,13 +253,17 @@ pub fn start_setup(setup: &Path) -> anyhow::Result<()> {
 
 /// Works a setup without its window, so the game lands in `into`. Returns once it's installed.
 /// False when this kind of setup can't be worked like that; its own window has been opened instead.
-pub fn install(setup: &Path, into: &Path) -> anyhow::Result<bool> {
-    let setup = ready(setup)?;
+pub fn install(file: &Path, into: &Path) -> anyhow::Result<bool> {
+    let setup = ready(file)?;
     let Some(args) = quiet_args(&setup, into)? else {
         launch(&setup, "", false)?;
         return Ok(false);
     };
-    launch(&setup, &args, true)?;
+    let result = launch(&setup, &args, true);
+    if name_of(file).ends_with(".iso") {
+        let _ = on_disc(file, "[void](Dismount-DiskImage -ImagePath $p)"); // only a drive letter left over
+    }
+    result?;
     // Some setups ignore what they're asked, or stop early without saying so.
     ensure!(size_of(into) > 0, "The setup ended without putting anything in {}. Try Run setup instead", into.display());
     Ok(true)
@@ -299,16 +303,33 @@ fn ready(setup: &Path) -> anyhow::Result<PathBuf> {
 }
 
 fn mount(iso: &Path) -> anyhow::Result<PathBuf> {
-    const SCRIPT: &str = "$ErrorActionPreference='Stop'; $p=$env:WTD_ISO; if (-not (Get-DiskImage -ImagePath $p).Attached) { [void](Mount-DiskImage -ImagePath $p) }; (Get-DiskImage -ImagePath $p | Get-Volume).DriveLetter";
+    let letter = on_disc(iso, "if (-not (Get-DiskImage -ImagePath $p).Attached) { [void](Mount-DiskImage -ImagePath $p) }; (Get-DiskImage -ImagePath $p | Get-Volume).DriveLetter")?;
+    ensure!(letter.len() == 1, "Windows couldn't open the disc image {}", iso.display());
+    Ok(PathBuf::from(format!(r"{letter}:\")))
+}
+
+/// Runs a bit of PowerShell on a disc image, which it finds in `$p`. Gives what it printed.
+fn on_disc(iso: &Path, script: &str) -> io::Result<String> {
     const NO_WINDOW: u32 = 0x0800_0000;
     let out = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .args(["-NoProfile", "-NonInteractive", "-Command", &format!("$ErrorActionPreference='Stop'; $p=$env:WTD_ISO; {script}")])
         .env("WTD_ISO", iso)
         .creation_flags(NO_WINDOW)
         .output()?;
-    let letter = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    ensure!(letter.len() == 1, "Windows couldn't open the disc image {}", iso.display());
-    Ok(PathBuf::from(format!(r"{letter}:\")))
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Whether deleting `files` and the `unpacked` folder leaves a game installed in `into` whole.
+pub fn apart(into: &Path, files: &[PathBuf], unpacked: &Path) -> bool {
+    // Spelled out in full by Windows, so letter case, links and short names don't matter.
+    let Ok(into) = into.canonicalize() else { return false };
+    let real = |p: &Path| p.canonicalize().ok();
+    !files.iter().filter_map(|f| real(f)).any(|f| f.starts_with(&into)) && !real(unpacked).is_some_and(|u| u.starts_with(&into) || into.starts_with(&u))
+}
+
+/// Room left on the drive a folder is on, or will be on.
+pub fn free_space(folder: &Path) -> Option<u64> {
+    folder.ancestors().find_map(|p| fs4::available_space(p).ok())
 }
 
 /// Starts a program the way Explorer does, with Windows' own questions. With `wait`, returns once it has ended well.
@@ -454,6 +475,26 @@ mod tests {
         assert_eq!(find_setup(&[], &d.join("a")), Some(d.join("a").join("deep").join("setup.exe")));
         let listed = put(d.join("b").join("Setup.exe"), b"");
         assert_eq!(find_setup(&[d.join("gone").join("setup.exe"), listed.clone()], &none), Some(listed));
+    }
+
+    #[test]
+    fn never_deletes_the_installed_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let archive = put(d.join("dl/game.rar"), b"");
+        let unpacked = d.join("dl/Unpacked");
+        put(unpacked.join("setup.exe"), b"");
+        put(unpacked.join("Game/game.exe"), b"");
+        put(d.join("dl/Game/game.exe"), b"");
+        put(d.join("Games/x.exe"), b"");
+        let files = [archive, d.join("gone.rar")];
+        for ok in ["Games", "dl/Game"] {
+            assert!(apart(&d.join(ok), &files, &unpacked), "{ok}");
+        }
+        for bad in ["dl", "DL", "dl/Unpacked", "dl/unpacked/GAME", "dl/Game/..", ".", "missing"] {
+            assert!(!apart(&d.join(bad), &files, &unpacked), "{bad}");
+        }
+        assert!(free_space(&d.join("not/there/yet")).unwrap() > 0);
     }
 
     #[test]

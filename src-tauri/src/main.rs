@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use engine::{Engine, Extras, FileView, Preview, TorrentView};
+use engine::{Engine, Extras, FileView, Installed, Preview, TorrentView};
 use settings::Settings;
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_notification::NotificationExt;
@@ -98,7 +98,7 @@ async fn torrent_extras(engine: State<'_, Engine>, id: String) -> Res<Extras> {
 }
 
 #[tauri::command]
-async fn torrent_unpack(app: tauri::AppHandle, engine: State<'_, Engine>, id: String) -> Res<()> {
+async fn torrent_unpack(app: tauri::AppHandle, engine: State<'_, Engine>, id: String) -> Res<bool> {
     let result = engine.unpack(&id, || publish(&app)).await.map_err(text);
     publish(&app); // may all have happened since the last refresh
     result
@@ -116,10 +116,15 @@ async fn torrent_setup(engine: State<'_, Engine>, id: String) -> Res<()> {
 }
 
 #[tauri::command]
-async fn torrent_install(app: tauri::AppHandle, engine: State<'_, Engine>, id: String, folder: String) -> Res<bool> {
+async fn torrent_install(app: tauri::AppHandle, engine: State<'_, Engine>, id: String, folder: String) -> Res<Installed> {
     let result = engine.install(&id, folder.into(), || publish(&app)).await.map_err(text);
     publish(&app);
     result
+}
+
+#[tauri::command]
+fn free_space(folder: PathBuf) -> Option<u64> {
+    unpack::free_space(&folder)
 }
 
 #[tauri::command]
@@ -188,6 +193,44 @@ fn register_notifications(app: &tauri::App) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The icon beside the clock, for as long as WTD runs.
+fn add_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let item = |id: &str, text: &str| MenuItemBuilder::with_id(id, text).build(app);
+    let menu = MenuBuilder::new(app)
+        .items(&[&item("open", "Open WTD")?, &item("pause", "Pause all")?, &item("resume", "Resume all")?])
+        .separator()
+        .item(&item("quit", "Quit")?)
+        .build()?;
+    let mut tray = TrayIconBuilder::new().tooltip("WTD").menu(&menu).show_menu_on_left_click(false);
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.on_tray_icon_event(|tray, event| {
+        if matches!(event, TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }) {
+            bring_up(tray.app_handle());
+        }
+    })
+    .on_menu_event(|app, event| drop(tauri::async_runtime::spawn(tray_chosen(app.clone(), event.id().0.clone()))))
+    .build(app)?;
+    Ok(())
+}
+
+async fn tray_chosen(app: tauri::AppHandle, id: String) {
+    let engine = app.state::<Engine>();
+    match id.as_str() {
+        "pause" => engine.pause_all().await,
+        "resume" => engine.resume_all().await,
+        "quit" => {
+            engine.stop().await;
+            app.exit(0);
+        }
+        _ => bring_up(&app),
+    }
+    publish(&app);
+}
+
 fn bring_up(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
@@ -237,6 +280,7 @@ fn main() {
             if let Err(e) = register_notifications(app) {
                 eprintln!("no notifications: {e:#}"); // everything else still works
             }
+            add_tray(app)?;
             tauri::async_runtime::spawn(watch(app.handle().clone()));
             Ok(())
         })
@@ -245,7 +289,7 @@ fn main() {
             match event {
                 tauri::WindowEvent::CloseRequested { api, .. } if engine.is_busy() => {
                     api.prevent_close();
-                    let _ = window.minimize();
+                    let _ = window.hide(); // the icon beside the clock brings it back
                 }
                 tauri::WindowEvent::Destroyed => tauri::async_runtime::block_on(engine.stop()),
                 _ => {}
@@ -267,6 +311,7 @@ fn main() {
             torrent_unpack_stop,
             torrent_setup,
             torrent_install,
+            free_space,
             take_to_open,
             default_app_get,
             default_app_set,

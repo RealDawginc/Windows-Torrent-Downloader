@@ -358,6 +358,22 @@ select option { background: var(--solid-bg); color: var(--text-primary); }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* Speed over the last two minutes: a filled line down, a dashed one up. */
+.speed-graph { width: 100%; font-size: 12px; line-height: 16px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.speed-graph.small { width: 120px; flex-shrink: 0; }
+.speed-graph[hidden], .mark[hidden] { display: none; }
+.plot { position: relative; height: 96px; margin: 8px 0; border-bottom: 1px solid var(--divider); }
+.small .plot { height: 32px; margin: 0; }
+.plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.plot path { fill: none; stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.plot .area { fill: var(--accent-fill); opacity: 0.18; }
+.plot .down { stroke: var(--accent-fill); }
+.plot .up { stroke: var(--text-secondary); stroke-dasharray: 4 3; stroke-width: 1.5; }
+.mark { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text-tertiary); pointer-events: none; }
+.graph-row { display: flex; gap: 16px; }
+.key::before { content: ""; display: inline-block; width: 16px; margin-right: 6px; vertical-align: middle; border-top: 2px solid var(--accent-fill); }
+.key.up::before { border-top: 2px dashed var(--text-secondary); }
+
 /* Torrent page */
 .hero {
   padding: 20px;
@@ -377,6 +393,8 @@ select option { background: var(--solid-bg); color: var(--text-primary); }
 .path, .mono { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; word-break: break-all; }
 .path-row .path { flex: 1; }
 .secondary-text { color: var(--text-secondary); margin: 0; }
+.warning-text:empty { display: none; }
+.note { margin-top: 16px; }
 .warning-text { color: #c19c00; margin: 8px 0 0; }
 /* Nothing highlights on click or double-click; text boxes still allow selecting what you type. */
 input, textarea { user-select: text; }

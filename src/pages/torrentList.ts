@@ -3,6 +3,7 @@ import { navigate } from "../router";
 import { opensTile } from "../tileKeys";
 import { detail, percent, phase, unknown } from "../torrentView";
 import { installTorrent } from "./install";
+import { speedGraph } from "./speedGraph";
 import { animate, button, errText, h, icon, iconButton, ICONS, POP, RISE, toast } from "./page";
 
 export function act(p: Promise<unknown>): void {
@@ -24,7 +25,8 @@ function torrentCard(id: string): Card {
   const bar = h("div");
   const progress = h("div", { class: "progress" }, bar);
   const controls = h("div", { class: "controls" });
-  const el = h("div", { tabindex: "0" }, glyph, h("div", { class: "text" }, name, line, progress), controls);
+  const graph = speedGraph(id, true);
+  const el = h("div", { tabindex: "0" }, glyph, h("div", { class: "text" }, name, line, progress), graph.el, controls);
   const open = () => navigate({ page: "torrent", param: id });
   el.addEventListener("click", (e) => {
     if (!(e.target as HTMLElement).closest("button")) open();
@@ -45,8 +47,7 @@ function torrentCard(id: string): Card {
           : at === "paused" || at === "failed"
             ? [iconButton(ICONS.play, at === "failed" ? "Retry" : "Resume", () => act(api.resume(id)))]
             : [
-                extras?.setup && button("Install", () => act(installTorrent(last, extras)), "btn accent"),
-                extras?.can_unpack && button("Unpack", () => act(api.unpack(id)), "btn accent"),
+                extras && (extras.setup || extras.can_unpack) && button("Install", () => act(installTorrent(last, extras)), "btn accent"),
                 at === "done" ? folder : iconButton(ICONS.pause, at === "sharing" ? "Stop sharing" : "Pause", () => act(api.pause(id))),
               ];
     controls.replaceChildren(...buttons.filter((b) => b instanceof HTMLElement));
@@ -63,6 +64,8 @@ function torrentCard(id: string): Card {
       progress.classList.toggle("paused", phase(t) === "paused" && !t.checking);
       progress.classList.toggle("unknown", unknown(t));
       const at = phase(t);
+      graph.el.hidden = at !== "downloading";
+      if (!graph.el.hidden) graph.update();
       if (at === now) return; // buttons stay put, so a click is never lost
       now = at;
       el.className = `card clickable job${at === "failed" ? " error" : ""}`;

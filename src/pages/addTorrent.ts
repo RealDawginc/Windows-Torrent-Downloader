@@ -62,9 +62,17 @@ async function choose(p: Preview): Promise<void> {
   const chosen = new Set(p.files.filter((f) => f.selected).map((f) => f.index));
   const size = h("p", { class: "secondary-text" });
   const path = h("div", { class: "path" }, folder);
+  const full = h("p", { class: "warning-text", role: "status" });
+  let free: number | null = null;
+  const look = async () => {
+    free = await api.freeSpace(folder).catch(() => null);
+    draw();
+  };
   const change = button("Change folder", async () => {
     const picked = await open({ directory: true, multiple: false, defaultPath: folder, title: "Download to" });
-    if (typeof picked === "string") path.textContent = folder = picked;
+    if (typeof picked !== "string") return;
+    path.textContent = folder = picked;
+    void look();
   });
 
   const everything = h("input", { type: "checkbox" });
@@ -88,10 +96,12 @@ async function choose(p: Preview): Promise<void> {
     everything.indeterminate = chosen.size > 0 && !everything.checked;
     const total = p.files.reduce((sum, f) => sum + (chosen.has(f.index) ? f.size : 0), 0);
     size.textContent = `${chosen.size} of ${p.files.length} ${p.files.length === 1 ? "file" : "files"} · ${formatBytes(total)}`;
+    full.textContent = free !== null && total > free ? `This may not fit: the drive has ${formatBytes(free)} free` : "";
     // Not there yet the first time.
     const primary = path.closest(".dialog")?.querySelector<HTMLButtonElement>(".btn.accent");
     if (primary) primary.disabled = chosen.size === 0;
   }
+  void look();
   draw();
 
   const body = h(
@@ -100,6 +110,7 @@ async function choose(p: Preview): Promise<void> {
     size,
     h("div", { class: "field-label" }, "Download to"),
     h("div", { class: "path-row" }, path, change),
+    full,
     ...(p.files.length > 1
       ? [
           h("label", { class: "check-row file" }, everything, h("span", { class: "name" }, "All files")),

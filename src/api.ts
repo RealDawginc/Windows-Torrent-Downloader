@@ -39,10 +39,14 @@ export type Settings = {
   smooth_scrolling: boolean;
   notifications: boolean;
   seed: boolean;
+  /** Delete a torrent with its files once its game is installed. */
+  clean_up: boolean;
   download_folder: string;
   download_limit_kbps: number | null;
   upload_limit_kbps: number | null;
 };
+
+export type Installed = "installed" | "cleaned_up" | "own_window" | "no_setup" | "stopped";
 
 export const api = {
   list: () => invoke<Torrent[]>("torrents_list"),
@@ -55,9 +59,11 @@ export const api = {
   remove: (id: string, deleteFiles: boolean) => invoke<void>("torrent_remove", { id, deleteFiles }),
   openFolder: (id: string) => invoke<void>("torrent_open_folder", { id }),
   extras: (id: string) => invoke<Extras>("torrent_extras", { id }),
-  /** These two settle once it's done. Installing gives false when the setup's own window had to be opened. */
+  /** These two settle once it's done. Installing unpacks first if need be. */
   unpack: (id: string) => invoke<void>("torrent_unpack", { id }),
-  install: (id: string, folder: string) => invoke<boolean>("torrent_install", { id, folder }),
+  install: (id: string, folder: string) => invoke<Installed>("torrent_install", { id, folder }),
+  /** Room left on a folder's drive, in bytes. */
+  freeSpace: (folder: string) => invoke<number | null>("free_space", { folder }),
   stopUnpacking: (id: string) => invoke<void>("torrent_unpack_stop", { id }),
   runSetup: (id: string) => invoke<void>("torrent_setup", { id }),
   /** Torrents Windows asked WTD to open. */

@@ -64,6 +64,20 @@ pub struct Extras {
     pub games_folder: String,
 }
 
+/// How installing went.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Installed {
+    Installed,
+    /// And the torrent was deleted with its files, as set.
+    CleanedUp,
+    /// This kind of setup can't be worked unseen, so its own window has been opened.
+    OwnWindow,
+    /// It's only unpacked: there was no setup in it.
+    NoSetup,
+    Stopped,
+}
+
 #[derive(Serialize)]
 pub struct FileView {
     pub index: usize,
@@ -95,7 +109,7 @@ pub struct Engine {
     jobs: Mutex<HashMap<String, Arc<Job>>>,
     /// Torrents being installed: where to, and how much was there before.
     installs: Mutex<HashMap<String, (PathBuf, u64)>>,
-    /// What was unpacked or installed since `notes` last looked.
+    /// What was unpacked or installed since `notes` last looked, as title and text.
     finished: Mutex<Vec<(&'static str, String)>>,
 }
 
@@ -243,9 +257,9 @@ impl Engine {
         all
     }
 
-    /// Whether closing WTD would cut something short. Installs carry on by themselves.
+    /// Whether closing WTD would cut something short.
     pub fn is_busy(&self) -> bool {
-        !self.jobs.lock().unwrap().is_empty() || self.torrents().iter().any(|t| matches!(view(t).state, State::Downloading | State::Checking))
+        !self.jobs.lock().unwrap().is_empty() || !self.installs.lock().unwrap().is_empty() || self.torrents().iter().any(|t| matches!(view(t).state, State::Downloading | State::Checking))
     }
 
     pub fn files(&self, id: &str) -> anyhow::Result<Vec<FileView>> {
@@ -385,7 +399,8 @@ impl Engine {
     }
 
     /// Unpacks a finished torrent's archives. Returns once that's done; `started` is called when it's under way.
-    pub async fn unpack(&self, id: &str, started: impl FnOnce()) -> anyhow::Result<()> {
+    /// False when it was stopped.
+    pub async fn unpack(&self, id: &str, started: impl Fn()) -> anyhow::Result<bool> {
         let (files, target) = self.finished_files(id)?;
         let archives = unpack::archives(&files);
         ensure!(!archives.is_empty(), "There's nothing to unpack in this torrent");
@@ -400,11 +415,10 @@ impl Engine {
         let result = tokio::task::spawn_blocking(move || running.run(&archives)).await;
         self.jobs.lock().unwrap().remove(id);
         if job.cancel.is_cancelled() {
-            return Ok(()); // as asked, so not an error
+            return Ok(false); // as asked, so not an error
         }
         result.context("unpacking broke off")??;
-        self.finished.lock().unwrap().push(("Unpacked", id.into()));
-        Ok(())
+        Ok(true)
     }
 
     pub fn stop_unpacking(&self, id: &str) {
@@ -418,22 +432,54 @@ impl Engine {
         unpack::find_setup(&files, &target).context("There's no setup in this torrent any more")
     }
 
-    /// Installs a finished torrent into `into` without the setup's window. False when that window had to be opened after all.
-    pub async fn install(&self, id: &str, into: PathBuf, started: impl FnOnce()) -> anyhow::Result<bool> {
-        let setup = self.setup(id)?;
+    /// Installs a finished torrent into `into` without the setup's window, unpacking it first if need be.
+    pub async fn install(&self, id: &str, into: PathBuf, started: impl Fn()) -> anyhow::Result<Installed> {
+        let (files, unpacked) = self.finished_files(id)?;
+        let name = self.get(id)?.name().unwrap_or_default();
+        if self.extras(id)?.can_unpack && !self.unpack(id, &started).await? {
+            return Ok(Installed::Stopped);
+        }
+        let Some(setup) = unpack::find_setup(&files, &unpacked) else {
+            ensure!(unpacked.exists(), "There's no setup in this torrent any more");
+            return Ok(Installed::NoSetup);
+        };
+        let before = unpack::size_of(&into);
         {
             let mut installs = self.installs.lock().unwrap();
             ensure!(!installs.contains_key(id), "Already installing");
-            installs.insert(id.into(), (into.clone(), unpack::size_of(&into)));
+            installs.insert(id.into(), (into.clone(), before));
         }
         started();
-        let result = tokio::task::spawn_blocking(move || unpack::install(&setup, &into)).await;
+        let to = into.clone();
+        let result = tokio::task::spawn_blocking(move || unpack::install(&setup, &to)).await;
         self.installs.lock().unwrap().remove(id);
-        let quiet = result.context("installing broke off")??;
-        if quiet {
-            self.finished.lock().unwrap().push(("Installed", id.into()));
+        if !result.context("installing broke off")?? {
+            return Ok(Installed::OwnWindow);
         }
-        Ok(quiet)
+        self.finished.lock().unwrap().push(("Installed", name));
+        // Only when something was surely installed, and none of it goes too.
+        if !self.settings().clean_up || unpack::size_of(&into) <= before || !unpack::apart(&into, &files, &unpacked) {
+            return Ok(Installed::Installed);
+        }
+        if unpacked.exists() {
+            std::fs::remove_dir_all(&unpacked).context("It's installed, but the unpacked files couldn't be deleted")?;
+        }
+        self.remove(id, true).await.context("It's installed, but the download couldn't be deleted")?;
+        Ok(Installed::CleanedUp)
+    }
+
+    /// Pauses everything that's downloading.
+    pub async fn pause_all(&self) {
+        for t in self.list().iter().filter(|t| matches!(t.state, State::Downloading | State::Checking)) {
+            let _ = self.pause(&t.id).await; // finished or failed meanwhile
+        }
+    }
+
+    /// Resumes everything that isn't finished.
+    pub async fn resume_all(&self) {
+        for t in self.list().iter().filter(|t| t.state == State::Paused && !t.checking) {
+            let _ = self.resume(&t.id).await;
+        }
     }
 
     pub async fn remove(&self, id: &str, delete_files: bool) -> anyhow::Result<()> {
@@ -460,7 +506,7 @@ impl Engine {
         let mut seen = self.seen.lock().unwrap();
         let finished = std::mem::take(&mut *self.finished.lock().unwrap());
         let mut notes: Vec<_> = now.iter().filter_map(|t| Some((note_for(seen.get(&t.id).copied(), t.state)?, t.name.clone()))).collect();
-        notes.extend(finished.iter().filter_map(|(what, id)| Some((*what, now.iter().find(|t| t.id == *id)?.name.clone()))));
+        notes.extend(finished);
         *seen = now.into_iter().map(|t| (t.id, t.state)).collect();
         notes
     }
@@ -614,7 +660,11 @@ mod tests {
         while engine.list()[0].bytes_done < 2_000_000 {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        engine.pause(&p.id).await.unwrap();
+        engine.pause_all().await;
+        until(&engine, State::Paused).await;
+        engine.resume_all().await;
+        until(&engine, State::Downloading).await;
+        engine.pause_all().await;
         let before = engine.list()[0].bytes_done;
         assert!(before < 8_000_000);
         seeder.stop().await;

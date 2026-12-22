@@ -9,6 +9,7 @@ import { renderTorrents } from "./pages/torrents";
 import { renderDownloads } from "./pages/downloads";
 import { applyLook, applyTheme as applyThemeSetting, renderSettings } from "./pages/settings";
 import { api, watchTorrents } from "./api";
+import { record } from "./speeds";
 import { openGiven } from "./pages/addTorrent";
 import { renderTorrent } from "./pages/torrent";
 
@@ -73,6 +74,7 @@ function wireChrome(): void {
 function wireBadge(): void {
   const badge = document.getElementById("downloads-badge")!;
   watchTorrents((all) => {
+    record(all, performance.now());
     const n = all.filter((t) => t.state === "downloading" || t.state === "checking").length;
     badge.textContent = n > 0 ? String(n) : "";
     badge.closest(".nav-item")!.classList.toggle("downloading", n > 0);

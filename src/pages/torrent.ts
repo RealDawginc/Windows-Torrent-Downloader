@@ -3,6 +3,7 @@ import { formatBytes, formatSpeed } from "../format";
 import { navigate } from "../router";
 import { detail, percent, phase, unknown } from "../torrentView";
 import { installTorrent } from "./install";
+import { speedGraph } from "./speedGraph";
 import { animate, button, card, dialog, h, icon, ICONS, POP, type PageRender } from "./page";
 import { act, extrasOf } from "./torrentList";
 
@@ -41,7 +42,8 @@ export const renderTorrent: PageRender = (el, route) => {
   const peers = row(ICONS.people, "Peers");
   const uploaded = row(ICONS.upload, "Uploaded since it last started");
   const folder = row(ICONS.folder, "Folder");
-  const live = h("div", { class: "cards" }, speed.el, peers.el, uploaded.el);
+  const graph = speedGraph(id, false);
+  const live = h("div", { class: "cards" }, speed.el, h("div", { class: "card graph-card" }, graph.el), peers.el, uploaded.el);
   const filesEl = h("div", { class: "card file-card" });
   const page = h(
     "div",
@@ -82,9 +84,7 @@ export const renderTorrent: PageRender = (el, route) => {
     if (at === "unpacking") buttons = [button("Stop unpacking", () => act(api.stopUnpacking(id)))];
     else if (at === "installing") buttons = [button("Open folder", openFolder)];
     else {
-      const next = extras?.setup
-        ? wide(ICONS.download, "Install", () => last && extras && act(installTorrent(last, extras)))
-        : extras?.can_unpack && wide(ICONS.unpack, "Unpack", () => act(api.unpack(id)));
+      const next = !!(extras?.setup || extras?.can_unpack) && wide(ICONS.download, "Install", () => last && extras && act(installTorrent(last, extras)));
       buttons = [
         next,
         at === "paused" || at === "failed"
@@ -92,6 +92,7 @@ export const renderTorrent: PageRender = (el, route) => {
           : !done && main(ICONS.pause, at === "sharing" ? "Stop sharing" : "Pause", () => act(api.pause(id))),
         done && !next ? main(ICONS.folder, "Open folder", openFolder) : button("Open folder", openFolder),
         done && settings?.seed && button("Share", resume),
+        extras?.can_unpack && button("Unpack", () => act(api.unpack(id))),
         !!extras?.setup && button("Run setup", () => act(api.runSetup(id))),
         button("Remove", () => last && void remove(last)),
       ];
@@ -128,6 +129,7 @@ export const renderTorrent: PageRender = (el, route) => {
     progress.style.display = at === "done" || at === "sharing" ? "none" : "";
     live.style.display = t.state === "downloading" || t.state === "sharing" ? "" : "none";
     speed.value.textContent = `Down ${formatSpeed(t.down_bps)} · Up ${formatSpeed(t.up_bps)}`;
+    graph.update();
     peers.value.textContent = `${t.peers} connected`;
     uploaded.value.textContent = formatBytes(t.uploaded);
     folder.value.textContent = t.folder;
