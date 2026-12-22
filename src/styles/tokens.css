@@ -1,0 +1,115 @@
+/* Windows 11 (Fluent 2) theme tokens. Values follow the WinUI 3 theme resources
+   so the app sits next to Settings without looking out of place. */
+:root {
+  --accent: #0067c0; /* replaced at boot with the system accent */
+  --accent-text: color-mix(in srgb, var(--accent) 80%, black);
+  --accent-fill: var(--accent);
+  --accent-fill-hover: color-mix(in srgb, var(--accent) 90%, white);
+  --on-accent: #ffffff;
+
+  --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --icons: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+
+  --radius-card: 8px;
+  --radius-control: 4px;
+
+  --solid-bg: #f3f3f3;
+  --layer-bg: rgba(255, 255, 255, 0.5);
+  --card-bg: rgba(255, 255, 255, 0.7);
+  --card-bg-hover: rgba(249, 249, 249, 0.5);
+  --card-stroke: rgba(0, 0, 0, 0.0578);
+  --control-bg: rgba(255, 255, 255, 0.7);
+  --control-bg-hover: rgba(249, 249, 249, 0.5);
+  --control-stroke: rgba(0, 0, 0, 0.0578);
+  --control-stroke-bottom: rgba(0, 0, 0, 0.1622);
+  --text-primary: rgba(0, 0, 0, 0.896);
+  --text-secondary: rgba(0, 0, 0, 0.606);
+  --text-tertiary: rgba(0, 0, 0, 0.446);
+  --nav-hover: rgba(0, 0, 0, 0.0373);
+  --nav-selected: rgba(0, 0, 0, 0.0578);
+  --divider: rgba(0, 0, 0, 0.0803);
+  --caption-close: #c42b1c;
+  --progress-track: rgba(0, 0, 0, 0.446);
+  --critical: #c42b1c;
+  --critical-bg: #fde7e9;
+  --success: #0f7b0f;
+  --flyout-bg: rgba(252, 252, 252, 0.96);
+  --flyout-stroke: rgba(0, 0, 0, 0.0578);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.light) {
+    --accent-text: color-mix(in srgb, var(--accent) 55%, white);
+    --accent-fill: color-mix(in srgb, var(--accent) 55%, white);
+    --accent-fill-hover: color-mix(in srgb, var(--accent) 45%, white);
+    --on-accent: #000000;
+
+    --solid-bg: #202020;
+    --layer-bg: rgba(58, 58, 58, 0.3);
+    --card-bg: rgba(255, 255, 255, 0.0512);
+    --card-bg-hover: rgba(255, 255, 255, 0.0837);
+    --card-stroke: rgba(0, 0, 0, 0.1);
+    --control-bg: rgba(255, 255, 255, 0.0605);
+    --control-bg-hover: rgba(255, 255, 255, 0.0837);
+    --control-stroke: rgba(255, 255, 255, 0.0698);
+    --control-stroke-bottom: rgba(255, 255, 255, 0.0465);
+    --text-primary: #ffffff;
+    --text-secondary: rgba(255, 255, 255, 0.786);
+    --text-tertiary: rgba(255, 255, 255, 0.544);
+    --nav-hover: rgba(255, 255, 255, 0.0605);
+    --nav-selected: rgba(255, 255, 255, 0.0605);
+    --divider: rgba(255, 255, 255, 0.0837);
+    --progress-track: rgba(255, 255, 255, 0.544);
+    --critical: #ff99a4;
+    --critical-bg: #442726;
+    --success: #6ccb5f;
+    --flyout-bg: rgba(44, 44, 44, 0.96);
+    --flyout-stroke: rgba(0, 0, 0, 0.2);
+    color-scheme: dark;
+  }
+}
+
+/* Forced dark (Settings > Theme > Dark) */
+:root.dark {
+  --accent-text: color-mix(in srgb, var(--accent) 55%, white);
+  --accent-fill: color-mix(in srgb, var(--accent) 55%, white);
+  --accent-fill-hover: color-mix(in srgb, var(--accent) 45%, white);
+  --on-accent: #000000;
+  --solid-bg: #202020;
+  --layer-bg: rgba(58, 58, 58, 0.3);
+  --card-bg: rgba(255, 255, 255, 0.0512);
+  --card-bg-hover: rgba(255, 255, 255, 0.0837);
+  --card-stroke: rgba(0, 0, 0, 0.1);
+  --control-bg: rgba(255, 255, 255, 0.0605);
+  --control-bg-hover: rgba(255, 255, 255, 0.0837);
+  --control-stroke: rgba(255, 255, 255, 0.0698);
+  --control-stroke-bottom: rgba(255, 255, 255, 0.0465);
+  --text-primary: #ffffff;
+  --text-secondary: rgba(255, 255, 255, 0.786);
+  --text-tertiary: rgba(255, 255, 255, 0.544);
+  --nav-hover: rgba(255, 255, 255, 0.0605);
+  --nav-selected: rgba(255, 255, 255, 0.0605);
+  --divider: rgba(255, 255, 255, 0.0837);
+  --progress-track: rgba(255, 255, 255, 0.544);
+  --critical: #ff99a4;
+  --critical-bg: #442726;
+  --success: #6ccb5f;
+  --flyout-bg: rgba(44, 44, 44, 0.96);
+  --flyout-stroke: rgba(0, 0, 0, 0.2);
+  color-scheme: dark;
+}
+
+/* Themes with colours of their own, on top of light or dark (see THEMES in settings.ts). They cover
+   Mica, and !important because Windows' accent is set on the element itself. */
+:root:is([data-theme="black"], [data-theme="slate"], [data-theme="forest"], [data-theme="plum"], [data-theme="mist"], [data-theme="sand"], [data-theme="blossom"]) body { background: var(--solid-bg); }
+
+:root[data-theme="black"] { --accent: #6b7f99 !important; --solid-bg: #000000; --flyout-bg: rgba(24, 24, 24, 0.97); --card-bg: rgba(255, 255, 255, 0.075); --card-bg-hover: rgba(255, 255, 255, 0.115); --card-stroke: rgba(255, 255, 255, 0.06); }
+:root[data-theme="slate"] { --accent: #2f7fe0 !important; --solid-bg: #1a212d; --flyout-bg: rgba(38, 47, 63, 0.97); }
+:root[data-theme="forest"] { --accent: #2f9e62 !important; --solid-bg: #16201b; --flyout-bg: rgba(33, 46, 39, 0.97); }
+:root[data-theme="plum"] { --accent: #9a55cf !important; --solid-bg: #211a29; --flyout-bg: rgba(48, 38, 59, 0.97); }
+
+:root[data-theme="mist"] { --accent: #2b6a94 !important; --solid-bg: #e8eef3; --flyout-bg: rgba(248, 251, 253, 0.97); }
+:root[data-theme="sand"] { --accent: #8f5b2b !important; --solid-bg: #f4eee4; --flyout-bg: rgba(253, 250, 245, 0.97); }
+:root[data-theme="blossom"] { --accent: #b03f6a !important; --solid-bg: #f9edf0; --flyout-bg: rgba(255, 250, 251, 0.97); }
