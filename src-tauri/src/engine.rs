@@ -9,6 +9,7 @@ use anyhow::{Context, bail, ensure};
 use librqbit::api::TorrentIdOrHash;
 use librqbit::dht::DhtPersistenceConfig;
 use librqbit::limits::LimitsConfig;
+use librqbit::storage::StorageFactoryExt;
 use librqbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, ListOnlyResponse, ManagedTorrent, Session, SessionOptions,
     SessionPersistenceConfig, TorrentStatsState,
@@ -17,6 +18,7 @@ use serde::Serialize;
 
 use crate::unpack::{self, Job};
 use crate::settings::{self, Settings, bytes_per_sec};
+use crate::storage::Storages;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -50,7 +52,7 @@ pub struct TorrentView {
     pub error: Option<String>,
     /// How far unpacking is, in percent, while it's going on.
     pub unpacking: Option<u8>,
-    /// How much its setup has written, while it's being installed.
+    /// How much of the game WTD has copied while installing it; 0 while a setup is open.
     pub installing: Option<u64>,
 }
 
@@ -60,6 +62,8 @@ pub struct Extras {
     /// The setup's file name.
     pub setup: Option<String>,
     pub can_unpack: bool,
+    /// There's no setup, but a game that's ready to be put in place.
+    pub has_game: bool,
     /// Where games go unless another folder is picked.
     pub games_folder: String,
 }
@@ -68,13 +72,16 @@ pub struct Extras {
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Installed {
+    /// WTD put the game in place, as it has no setup.
     Installed,
     /// And the torrent was deleted with its files, as set.
     CleanedUp,
-    /// This kind of setup can't be worked unseen, so its own window has been opened.
-    OwnWindow,
-    /// It's only unpacked: there was no setup in it.
-    NoSetup,
+    /// The game's own setup has closed, and says it's done.
+    SetupDone,
+    /// It has closed without that.
+    SetupClosed,
+    /// It's only unpacked: there was no game in it.
+    NoGame,
     Stopped,
 }
 
@@ -97,6 +104,9 @@ pub struct Preview {
 pub struct Engine {
     /// None once stopped.
     session: Mutex<Option<Arc<Session>>>,
+    storages: Storages,
+    /// Held while a finished torrent's files are closed or reopened.
+    letting_go: tokio::sync::Mutex<()>,
     /// The folder librqbit was started with; it names a torrent's own folder inside this one.
     base: PathBuf,
     /// Torrents looked at but not added yet, by hash.
@@ -107,8 +117,8 @@ pub struct Engine {
     seen: Mutex<HashMap<String, State>>,
     /// Unpackings under way, by torrent.
     jobs: Mutex<HashMap<String, Arc<Job>>>,
-    /// Torrents being installed: where to, and how much was there before.
-    installs: Mutex<HashMap<String, (PathBuf, u64)>>,
+    /// Torrents being installed, and where WTD copies the game to if it does that itself.
+    installs: Mutex<HashMap<String, Option<PathBuf>>>,
     /// What was unpacked or installed since `notes` last looked, as title and text.
     finished: Mutex<Vec<(&'static str, String)>>,
 }
@@ -179,7 +189,9 @@ impl Engine {
         let base = settings.download_folder.clone();
         // shortcut: no incoming connections (no firewall prompt, no router changes), so sharing reaches
         // fewer people; set `listen` if that matters.
+        let storages = Storages::default();
         let options = SessionOptions {
+            default_storage_factory: Some(storages.clone().boxed()),
             dht: online.then(|| DhtSessionConfig {
                 persistence: Some(DhtPersistenceConfig { config_filename: Some(data.join("dht.json")), ..Default::default() }),
                 ..Default::default()
@@ -191,7 +203,7 @@ impl Engine {
             ..Default::default()
         };
         let session = Session::new_with_opts(base.clone(), options).await?;
-        Ok(Engine { session: Mutex::new(Some(session)), base, previews: Default::default(), settings: Mutex::new(settings), settings_file, seen: Default::default(), jobs: Default::default(), installs: Default::default(), finished: Default::default() })
+        Ok(Engine { session: Mutex::new(Some(session)), storages, letting_go: Default::default(), base, previews: Default::default(), settings: Mutex::new(settings), settings_file, seen: Default::default(), jobs: Default::default(), installs: Default::default(), finished: Default::default() })
     }
 
     fn session(&self) -> anyhow::Result<Arc<Session>> {
@@ -251,7 +263,7 @@ impl Engine {
             let job = self.jobs.lock().unwrap().get(&t.id).cloned();
             t.unpacking = job.map(|j| j.percent());
             let install = self.installs.lock().unwrap().get(&t.id).cloned();
-            t.installing = install.map(|(into, before)| unpack::size_of(&into).saturating_sub(before));
+            t.installing = install.map(|to| to.map_or(0, |to| unpack::size_of(&to)));
         }
         all.sort_by_key(|t| std::cmp::Reverse(t.order));
         all
@@ -372,13 +384,32 @@ impl Engine {
 
     pub async fn resume(&self, id: &str) -> anyhow::Result<()> {
         let t = self.get(id)?;
-        self.session()?.unpause(&t).await?;
+        {
+            let _held = self.letting_go.lock().await;
+            if view(&t).state == State::Done {
+                self.storages.open(&t)?;
+            }
+            self.session()?.unpause(&t).await?;
+        }
         // librqbit forgets this when it's still checking the files of a torrent that was paused.
         t.wait_until_initialized().await?;
         if !t.is_paused() && matches!(t.stats().state, TorrentStatsState::Paused) {
             self.session()?.unpause(&t).await?;
         }
         Ok(())
+    }
+
+    /// Stops a finished torrent and closes its files, so that its setup can run. True when it was being shared.
+    async fn let_go(&self, id: &str) -> anyhow::Result<bool> {
+        let _held = self.letting_go.lock().await;
+        let shared = view(&*self.get(id)?).state == State::Sharing;
+        if shared {
+            self.pause(id).await?;
+        }
+        if view(&*self.get(id)?).state == State::Done {
+            self.storages.close(id)?;
+        }
+        Ok(shared)
     }
 
     /// A finished torrent's downloaded files, and where its archives are unpacked to.
@@ -395,7 +426,8 @@ impl Engine {
         let setup = unpack::find_setup(&files, &target);
         // Archives beside a setup are its own data.
         let can_unpack = setup.is_none() && !target.exists() && !unpack::archives(&files).is_empty();
-        Ok(Extras { setup: setup.and_then(|s| Some(s.file_name()?.to_string_lossy().into_owned())), can_unpack, games_folder: format!(r"{}\Games", std::env::var("SystemDrive").unwrap_or("C:".into())) })
+        let has_game = setup.is_none() && (unpack::find_game(&unpack::files_in(&target)).is_some() || unpack::find_game(&files).is_some());
+        Ok(Extras { has_game, setup: setup.and_then(|s| Some(s.file_name()?.to_string_lossy().into_owned())), can_unpack, games_folder: format!(r"{}\Games", std::env::var("SystemDrive").unwrap_or("C:".into())) })
     }
 
     /// Unpacks a finished torrent's archives. Returns once that's done; `started` is called when it's under way.
@@ -427,45 +459,72 @@ impl Engine {
         }
     }
 
-    pub fn setup(&self, id: &str) -> anyhow::Result<PathBuf> {
-        let (files, target) = self.finished_files(id)?;
-        unpack::find_setup(&files, &target).context("There's no setup in this torrent any more")
-    }
-
-    /// Installs a finished torrent into `into` without the setup's window, unpacking it first if need be.
+    /// Installs a finished torrent, unpacking it first if need be: opens the setup it comes with, or puts
+    /// the game in `into` itself when there's none.
     pub async fn install(&self, id: &str, into: PathBuf, started: impl Fn()) -> anyhow::Result<Installed> {
+        ensure!(!self.installs.lock().unwrap().contains_key(id), "Already installing");
         let (files, unpacked) = self.finished_files(id)?;
-        let name = self.get(id)?.name().unwrap_or_default();
-        if self.extras(id)?.can_unpack && !self.unpack(id, &started).await? {
+        let extras = self.extras(id)?;
+        if extras.can_unpack && !extras.has_game && !self.unpack(id, &started).await? {
             return Ok(Installed::Stopped);
         }
-        let Some(setup) = unpack::find_setup(&files, &unpacked) else {
-            ensure!(unpacked.exists(), "There's no setup in this torrent any more");
-            return Ok(Installed::NoSetup);
-        };
-        let before = unpack::size_of(&into);
+        let setup = unpack::find_setup(&files, &unpacked);
+        let inside = unpack::files_in(&unpacked);
+        let game = [(&inside, Some(&unpacked)), (&files, None)].into_iter().find_map(|(from, dir)| Some((from.clone(), dir.cloned(), unpack::find_game(from)?)));
+        if setup.is_none() && game.is_none() {
+            ensure!(unpacked.exists(), "There's nothing to install in this torrent any more");
+            return Ok(Installed::NoGame);
+        }
+        let shared = self.let_go(id).await?;
         {
             let mut installs = self.installs.lock().unwrap();
             ensure!(!installs.contains_key(id), "Already installing");
-            installs.insert(id.into(), (into.clone(), before));
+            installs.insert(id.into(), setup.is_none().then(|| unpack::unfinished(&into)));
         }
         started();
         let to = into.clone();
-        let result = tokio::task::spawn_blocking(move || unpack::install(&setup, &to)).await;
+        let result = tokio::task::spawn_blocking(move || {
+            if let Some(setup) = setup {
+                return Ok(match unpack::run_setup(&setup)? {
+                    Some(true) => Installed::SetupDone,
+                    Some(false) => Installed::SetupClosed,
+                    None => Installed::Stopped,
+                });
+            }
+            let (files, unpacked, game) = game.context("there's no game")?;
+            let game = unpack::place(&files, &game, unpacked.as_deref(), &to)?;
+            unpack::mark(&game)?;
+            let name = to.file_name().unwrap_or_default().to_string_lossy();
+            unpack::add_shortcuts(&name, &game).context("The game is installed, but its shortcuts couldn't be made")?;
+            anyhow::Ok(Installed::Installed)
+        })
+        .await;
         self.installs.lock().unwrap().remove(id);
-        if !result.context("installing broke off")?? {
-            return Ok(Installed::OwnWindow);
+        let result = result.context("installing broke off")??;
+        if result != Installed::Installed {
+            return Ok(result); // not shared again: some setups go on in a second program
         }
-        self.finished.lock().unwrap().push(("Installed", name));
-        // Only when something was surely installed, and none of it goes too.
-        if !self.settings().clean_up || unpack::size_of(&into) <= before || !unpack::apart(&into, &files, &unpacked) {
-            return Ok(Installed::Installed);
+        self.finished.lock().unwrap().push(("Installed", self.get(id)?.name().unwrap_or_default()));
+        if self.settings().clean_up && unpack::apart(&into, &files, &unpacked) {
+            self.clean_up(id).await?;
+            return Ok(Installed::CleanedUp);
+        }
+        if shared {
+            self.resume(id).await?;
+        }
+        Ok(Installed::Installed)
+    }
+
+    /// Deletes an installed torrent with all its files, unpacked ones too.
+    pub async fn clean_up(&self, id: &str) -> anyhow::Result<()> {
+        let (files, unpacked) = self.finished_files(id)?;
+        if let Some(setup) = unpack::find_setup(&files, &unpacked) {
+            unpack::eject(&setup);
         }
         if unpacked.exists() {
             std::fs::remove_dir_all(&unpacked).context("It's installed, but the unpacked files couldn't be deleted")?;
         }
-        self.remove(id, true).await.context("It's installed, but the download couldn't be deleted")?;
-        Ok(Installed::CleanedUp)
+        self.remove(id, true).await.context("It's installed, but the download couldn't be deleted")
     }
 
     /// Pauses everything that's downloading.
@@ -488,14 +547,12 @@ impl Engine {
         self.session()?.delete(TorrentIdOrHash::parse(id)?, delete_files).await
     }
 
-    /// Stops finished torrents, unless they're to be shared.
+    /// Stops finished torrents, unless they're to be shared, and closes the files of stopped ones.
     pub async fn stop_finished(&self) {
-        if self.settings().seed {
-            return;
-        }
-        for t in self.torrents() {
-            if view(&t).state == State::Sharing {
-                let _ = self.pause(&view(&t).id).await; // tried again in a second
+        let seed = self.settings().seed;
+        for t in self.list() {
+            if t.state == State::Done || t.state == State::Sharing && !seed {
+                let _ = self.let_go(&t.id).await; // tried again in a second
             }
         }
     }
@@ -546,6 +603,12 @@ mod tests {
         panic!("wanted {want:?}, got {:?}", engine.list().first().map(|t| t.state));
     }
 
+    /// Opens a file the way Windows does to run it: not while someone may write to it.
+    fn can_run(path: &Path) -> bool {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(1).open(path).is_ok()
+    }
+
     /// Offline: add over existing files, finish, stop sharing, restart, remove.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_torrents_life() {
@@ -571,15 +634,23 @@ mod tests {
         until(&engine, State::Sharing).await;
         engine.stop_finished().await;
         until(&engine, State::Done).await;
+        assert!(can_run(&content.join("one.txt")), "a finished setup can't be started");
         assert_eq!(engine.notes(), [("Download finished", "album".to_string())]);
         assert!(engine.notes().is_empty());
         assert!(engine.preview(file.to_str().unwrap()).await.is_err(), "already added");
         assert_eq!(engine.location(&p.id).unwrap(), content);
+        engine.set_settings(Settings { seed: true, ..engine.settings() }).unwrap();
+        engine.resume(&p.id).await.unwrap();
+        until(&engine, State::Sharing).await;
+        assert!(!can_run(&content.join("one.txt")), "open again");
+        assert!(engine.let_go(&p.id).await.unwrap() && can_run(&content.join("one.txt")) && can_run(&content.join("two.txt")));
         engine.stop().await;
         drop(engine);
 
         let engine = Engine::start_with(data.clone(), downloads.clone(), false).await.unwrap();
         until(&engine, State::Done).await;
+        engine.stop_finished().await;
+        assert!(can_run(&content.join("one.txt")), "after a restart too");
         engine.remove(&p.id, false).await.unwrap();
         assert!(engine.list().is_empty() && content.join("one.txt").exists());
 
@@ -645,6 +716,9 @@ mod tests {
         until(&engine, State::Sharing).await;
         engine.stop_finished().await;
         assert!(std::fs::read(from.join("video.bin")).unwrap() == std::fs::read(to.join("video.bin")).unwrap());
+        assert!(can_run(&to.join("video.bin")));
+        engine.remove(&p.id, true).await.unwrap();
+        assert!(!to.join("video.bin").exists());
     }
 
     #[tokio::test(flavor = "multi_thread")]

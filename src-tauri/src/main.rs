@@ -4,6 +4,7 @@
 mod default_app;
 mod engine;
 mod settings;
+mod storage;
 mod unpack;
 
 use std::path::PathBuf;
@@ -110,9 +111,10 @@ fn torrent_unpack_stop(engine: State<Engine>, id: String) {
 }
 
 #[tauri::command]
-async fn torrent_setup(engine: State<'_, Engine>, id: String) -> Res<()> {
-    let setup = engine.setup(&id).map_err(text)?;
-    tauri::async_runtime::spawn_blocking(move || unpack::start_setup(&setup)).await.map_err(|e| e.to_string())?.map_err(text)
+async fn torrent_clean_up(app: tauri::AppHandle, engine: State<'_, Engine>, id: String) -> Res<()> {
+    let result = engine.clean_up(&id).await.map_err(text);
+    publish(&app);
+    result
 }
 
 #[tauri::command]
@@ -309,7 +311,7 @@ fn main() {
             torrent_extras,
             torrent_unpack,
             torrent_unpack_stop,
-            torrent_setup,
+            torrent_clean_up,
             torrent_install,
             free_space,
             take_to_open,

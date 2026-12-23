@@ -99,7 +99,7 @@ export const renderSettings: PageRender = (el) => {
       row(ICONS.download, "Download speed limit", "In KB/s, 16 or more. Leave empty for no limit.", limit("download_limit_kbps", "Download speed limit in KB/s")),
       row(ICONS.upload, "Upload speed limit", "In KB/s, 16 or more. Leave empty for no limit.", limit("upload_limit_kbps", "Upload speed limit in KB/s")),
       onOff(ICONS.people, "seed", "Keep sharing finished torrents", "Others can download from you while WTD is open. When off, sharing stops as soon as a download finishes"),
-      onOff(ICONS.delete, "clean_up", "Delete downloads after installing", "Once WTD has installed a game, its torrent, downloaded files and unpacked files are deleted for good"),
+      onOff(ICONS.delete, "clean_up", "Delete downloads after installing", "Once a game is installed, its torrent, downloaded files and unpacked files are deleted for good. After a game's own setup, WTD asks first"),
       onOff(ICONS.bell, "notifications", "Notifications", "Tell me when downloads finish or run into trouble"),
       row(ICONS.file, "Default torrent app", byDefault, makeDefault),
       section("Appearance"),

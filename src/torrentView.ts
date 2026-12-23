@@ -25,7 +25,7 @@ export function percent(t: { bytes_done: number; bytes_total: number; unpacking:
 
 /** The line under a torrent's name. */
 export function detail(t: Torrent): string {
-  if (t.installing !== null) return `Installing · ${formatBytes(t.installing)} written`;
+  if (t.installing !== null) return t.installing ? `Installing · ${formatBytes(t.installing)} written` : "Installing";
   if (t.unpacking !== null) return `Unpacking · ${t.unpacking}%`;
   const amount = `${formatBytes(t.bytes_done)} of ${formatBytes(t.bytes_total)}`;
   const parts = {

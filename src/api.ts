@@ -21,12 +21,12 @@ export type Torrent = {
   error: string | null;
   /** Percent, while it's being unpacked. */
   unpacking: number | null;
-  /** Bytes written, while it's being installed. */
+  /** Bytes copied while WTD installs it; 0 while its setup is open. */
   installing: number | null;
 };
 
 /** What can be done with a finished torrent. */
-export type Extras = { setup: string | null; can_unpack: boolean; games_folder: string };
+export type Extras = { setup: string | null; can_unpack: boolean; has_game: boolean; games_folder: string };
 
 export type TorrentFile = { index: number; name: string; size: number; done: number; selected: boolean };
 export type Preview = { id: string; name: string; files: TorrentFile[] };
@@ -46,7 +46,7 @@ export type Settings = {
   upload_limit_kbps: number | null;
 };
 
-export type Installed = "installed" | "cleaned_up" | "own_window" | "no_setup" | "stopped";
+export type Installed = "installed" | "cleaned_up" | "setup_done" | "setup_closed" | "no_game" | "stopped";
 
 export const api = {
   list: () => invoke<Torrent[]>("torrents_list"),
@@ -59,13 +59,14 @@ export const api = {
   remove: (id: string, deleteFiles: boolean) => invoke<void>("torrent_remove", { id, deleteFiles }),
   openFolder: (id: string) => invoke<void>("torrent_open_folder", { id }),
   extras: (id: string) => invoke<Extras>("torrent_extras", { id }),
-  /** These two settle once it's done. Installing unpacks first if need be. */
+  /** These two settle once it's done. Installing unpacks first if need be; `folder` only counts without a setup. */
   unpack: (id: string) => invoke<void>("torrent_unpack", { id }),
   install: (id: string, folder: string) => invoke<Installed>("torrent_install", { id, folder }),
   /** Room left on a folder's drive, in bytes. */
   freeSpace: (folder: string) => invoke<number | null>("free_space", { folder }),
   stopUnpacking: (id: string) => invoke<void>("torrent_unpack_stop", { id }),
-  runSetup: (id: string) => invoke<void>("torrent_setup", { id }),
+  /** Deletes an installed torrent with all its files, unpacked ones too. */
+  cleanUp: (id: string) => invoke<void>("torrent_clean_up", { id }),
   /** Torrents Windows asked WTD to open. */
   takeToOpen: () => invoke<string[]>("take_to_open"),
   isDefaultApp: () => invoke<boolean>("default_app_get"),

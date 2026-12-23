@@ -8,14 +8,14 @@ Only download what you have the right to, and only install from sources you trus
 
 ## Getting it
 
-Download `WTD_1.0.0_x64-setup.exe` from [Releases](https://github.com/RealDawginc/Windows-Torrent-Downloader/releases). It isn't signed, so Windows SmartScreen may warn you: choose **More info**, then **Run anyway** if you trust it. Or build it yourself, see below.
+Download `WTD_1.0.1_x64-setup.exe` from [Releases](https://github.com/RealDawginc/Windows-Torrent-Downloader/releases). It isn't signed, so Windows SmartScreen may warn you: choose **More info**, then **Run anyway** if you trust it. Or build it yourself, see below.
 
 ## What it does
 
 - Adds torrents from a magnet link or a `.torrent` file, and lets you pick the folder and files.
 - Can be the app Windows opens `.torrent` files and magnet links with (Settings, **Default torrent app**).
 - Unpacks ZIP, 7Z and RAR downloads, also ones split into parts, with nothing else to install.
-- Finds the setup in a finished torrent and installs the game for you, without the setup's own window (**Install**). It unpacks the download first if need be, and can delete it afterwards (off unless you turn it on in Settings).
+- Installs the game in a finished torrent (**Install**): it opens the setup the game comes with, or puts the game in place itself when there's none, with shortcuts in the Start menu and on the desktop. It unpacks the download first if need be, and can delete it afterwards (off unless you turn it on in Settings).
 - Pause, resume, download and upload speed limits, and notifications.
 - Shows each torrent's speed over the last two minutes.
 - Warns you when a download may not fit on the drive.
@@ -27,14 +27,14 @@ Download `WTD_1.0.0_x64-setup.exe` from [Releases](https://github.com/RealDawgin
 
 ## Good to know
 
-- **Install** works Inno Setup and NSIS setups by themselves, with their standard choices. Other kinds open their own window. Use **Run setup** to choose the language or parts yourself.
-- Windows may still ask before a setup starts. An install can't be stopped halfway.
+- Windows may ask before a setup starts, and before a game WTD installed starts for the first time.
+- To uninstall a game WTD installed without a setup, delete its folder and shortcuts. If such a game needs extras like Visual C++ or DirectX, install those yourself; they often come in a folder with the game.
 - Archives with a password can't be unpacked. The archives stay after unpacking, so there has to be room for both.
 - Other people in a torrent can see your IP address.
 - WTD uploads to others while it downloads.
 - It doesn't accept incoming connections, so it never asks for a firewall or router change. Sharing reaches fewer people this way.
 - Closing the window while something downloads, unpacks or installs hides it beside the clock, and Windows tells you when a download is finished. Otherwise it closes fully. The icon's menu can pause or resume everything, and quit.
-- **Delete downloads after installing** deletes for good, not to the Recycle Bin. It skips that if the game was installed among the downloaded files, or if WTD can't tell that anything new was installed.
+- **Delete downloads after installing** deletes for good, not to the Recycle Bin. After a game's own setup it asks first, and it skips it if WTD put the game among the downloaded files.
 - Files you leave out of a torrent can still show up in its folder, empty.
 
 If you move or delete `wtd.exe` after making it the default, press **Make default** again from the new one.

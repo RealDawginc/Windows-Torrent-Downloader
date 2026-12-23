@@ -1,18 +1,21 @@
-//! Unpacking what a torrent brought (ZIP, 7Z and RAR, in one piece or split), and finding and working its setup.
+//! Unpacking what a torrent brought (ZIP, 7Z and RAR, in one piece or split), and getting the game in it installed.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use anyhow::{Context, bail, ensure};
 use rars::{Archive, ArchiveReadOptions, ArchiveReader, ExtractDirOptions, ReadCancellation, extract_volumes_to_dir};
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, WAIT_OBJECT_0};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile};
 use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
-use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::Win32::UI::Shell::{
+    FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW, ShellLink,
+};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::{HSTRING, Interface, PCWSTR};
 
 /// One unpacking under way.
 pub struct Job {
@@ -200,7 +203,7 @@ impl Seek for Parts<'_> {
 }
 
 /// Every file under `dir`, nearest first. Links aren't followed.
-fn files_in(dir: &Path) -> Vec<PathBuf> {
+pub fn files_in(dir: &Path) -> Vec<PathBuf> {
     let (mut found, mut dirs) = (Vec::new(), std::collections::VecDeque::from([dir.to_path_buf()]));
     while let Some(dir) = dirs.pop_front() {
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -218,14 +221,28 @@ pub fn size_of(dir: &Path) -> u64 {
     files_in(dir).iter().filter_map(|f| fs::metadata(f).ok()).map(|m| m.len()).sum()
 }
 
+/// Whether a program only helps a game along. Many games bring some, often in folders of their own.
+fn is_helper(path: &Path) -> bool {
+    const HELPERS: [&str; 9] = ["unins", "redist", "vc_", "dxsetup", "directx", "dotnet", "ndp", "oalinst", "physx"];
+    let helper = |s: &str| HELPERS.iter().any(|h| s.contains(h));
+    helper(&name_of(path)) || path.parent().is_some_and(|p| helper(&name_of(p)))
+}
+
+/// The program that starts the game among `files`: the outermost one, and of those the biggest.
+pub fn find_game(files: &[PathBuf]) -> Option<PathBuf> {
+    let starts = |f: &Path| {
+        let name = name_of(f);
+        name.ends_with(".exe") && !is_helper(f) && !["crash", "report", "config", "setup", "install"].iter().any(|w| name.contains(w))
+    };
+    let programs = files.iter().filter(|f| starts(f)).filter_map(|f| Some((f, fs::metadata(f).ok()?.len())));
+    programs.min_by_key(|(f, size)| (f.components().count(), std::cmp::Reverse(*size))).map(|(f, _)| f.clone())
+}
+
 /// How likely a file is the setup; lower is likelier. None when it isn't one.
 fn setup_rank(path: &Path) -> Option<u8> {
     let name = name_of(path);
     let (stem, ending) = name.rsplit_once('.')?;
-    const HELPERS: [&str; 9] = ["unins", "redist", "vc_", "dxsetup", "directx", "dotnet", "ndp", "oalinst", "physx"];
-    // Helpers come with many games, often in folders of their own.
-    let helper = |s: &str| HELPERS.iter().any(|h| s.contains(h));
-    if helper(stem) || path.parent().is_some_and(|p| helper(&name_of(p))) {
+    if is_helper(path) {
         return None;
     }
     match ending {
@@ -246,55 +263,121 @@ pub fn find_setup(files: &[PathBuf], unpacked: &Path) -> Option<PathBuf> {
     all.into_iter().filter_map(|f| Some((setup_rank(&f)?, f))).min_by_key(|(rank, _)| *rank).map(|(_, f)| f)
 }
 
-/// Starts a setup in its own window.
-pub fn start_setup(setup: &Path) -> anyhow::Result<()> {
-    launch(&ready(setup)?, "", false)
+/// Opens a setup in its own window, and returns once that's closed. True when the setup says it's done,
+/// None when there was no setup in the disc image, so that its folder was opened.
+pub fn run_setup(setup: &Path) -> anyhow::Result<Option<bool>> {
+    const RESTART_NEEDED: [u32; 2] = [1641, 3010];
+    Ok(launch(&ready(setup)?)?.map(|code| code == 0 || RESTART_NEEDED.contains(&code)))
 }
 
-/// Works a setup without its window, so the game lands in `into`. Returns once it's installed.
-/// False when this kind of setup can't be worked like that; its own window has been opened instead.
-pub fn install(file: &Path, into: &Path) -> anyhow::Result<bool> {
-    let setup = ready(file)?;
-    let Some(args) = quiet_args(&setup, into)? else {
-        launch(&setup, "", false)?;
-        return Ok(false);
+/// Where `place` keeps a game until all of it is there.
+pub fn unfinished(into: &Path) -> PathBuf {
+    let mut name = into.as_os_str().to_owned();
+    name.push(".unfinished");
+    name.into()
+}
+
+/// Does what a setup would for a game that has none: puts `files` in `into`, leaving out the folders they
+/// all share. `unpacked` is the folder they're in if WTD made it, so that they can be moved instead of
+/// copied. Gives the game's program at its new place.
+pub fn place(files: &[PathBuf], game: &Path, unpacked: Option<&Path>, into: &Path) -> anyhow::Result<PathBuf> {
+    ensure!(into.is_absolute(), "Choose a full folder path, like C:\\Games\\Name");
+    let mut root = files.first().and_then(|f| f.parent()).context("there are no files")?;
+    while !files.iter().all(|f| f.starts_with(root)) {
+        root = root.parent().context("the files are on different drives")?;
+    }
+    if into.exists() {
+        fs::remove_dir(into).with_context(|| format!("There's already something in {}", into.display()))?; // only works on an empty one
+    }
+    fs::create_dir_all(into.parent().context("Choose a folder, not a whole drive")?)?;
+    let at = into.join(game.strip_prefix(root)?);
+    // Instant on the same drive. On another one Windows refuses, and they're copied.
+    if let Some(unpacked) = unpacked
+        && fs::rename(root, into).is_ok()
+    {
+        if unpacked.exists() && files_in(unpacked).is_empty() {
+            let _ = fs::remove_dir_all(unpacked); // the empty folders around the game
+        }
+        return Ok(at);
+    }
+    let staging = unfinished(into);
+    let clear = || if staging.exists() { fs::remove_dir_all(&staging) } else { Ok(()) };
+    clear()?;
+    let needed: u64 = files.iter().filter_map(|f| fs::metadata(f).ok()).map(|m| m.len()).sum();
+    ensure!(free_space(into).is_none_or(|free| free > needed), "There isn't enough room on the drive of {}", into.display());
+    let copied = copy_all(files, root, &staging).and_then(|()| Ok(fs::rename(&staging, into)?));
+    if copied.is_err() {
+        let _ = clear();
+    }
+    copied.context("couldn't copy the game")?;
+    if let Some(unpacked) = unpacked.filter(|u| apart(into, &[], u)) {
+        let _ = fs::remove_dir_all(unpacked); // the game is in place, this only takes up room
+    }
+    Ok(at)
+}
+
+/// Copies a few files at a time, which is a lot faster for games made of many small ones.
+fn copy_all(files: &[PathBuf], root: &Path, to: &Path) -> anyhow::Result<()> {
+    let next = AtomicUsize::new(0);
+    let work = || -> anyhow::Result<()> {
+        while let Some(file) = files.get(next.fetch_add(1, Relaxed)) {
+            let target = to.join(file.strip_prefix(root)?);
+            fs::create_dir_all(target.parent().unwrap_or(to))?;
+            if let Err(e) = fs::copy(file, &target) {
+                next.store(files.len(), Relaxed); // the others needn't go on
+                return Err(e).with_context(|| file.display().to_string());
+            }
+        }
+        Ok(())
     };
-    let result = launch(&setup, &args, true);
-    if name_of(file).ends_with(".iso") {
-        let _ = on_disc(file, "[void](Dismount-DiskImage -ImagePath $p)"); // only a drive letter left over
-    }
-    result?;
-    // Some setups ignore what they're asked, or stop early without saying so.
-    ensure!(size_of(into) > 0, "The setup ended without putting anything in {}. Try Run setup instead", into.display());
-    Ok(true)
+    std::thread::scope(|s| {
+        let workers: Vec<_> = (0..4).map(|_| s.spawn(work)).collect();
+        workers.into_iter().map(|w| w.join().unwrap_or_else(|_| bail!("copying broke off"))).collect()
+    })
 }
 
-/// What makes a setup do its work unseen, for the two kinds most games come with.
-fn quiet_args(setup: &Path, into: &Path) -> anyhow::Result<Option<String>> {
-    let into = into.to_str().context("that folder's name can't be used")?.trim_end_matches('\\');
-    ensure!(Path::new(into).is_absolute() && !into.contains('"'), "Choose a full folder path, like C:\\Games\\Name");
-    if !name_of(setup).ends_with(".exe") {
-        return Ok(None);
+/// Puts a shortcut to a game in the Start menu and on the desktop.
+pub fn add_shortcuts(name: &str, game: &Path) -> anyhow::Result<()> {
+    for id in [&FOLDERID_Programs, &FOLDERID_Desktop] {
+        let folder = unsafe {
+            let found = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)?;
+            let folder = found.to_string();
+            CoTaskMemFree(Some(found.as_ptr().cast()));
+            PathBuf::from(folder?)
+        };
+        shortcut(&folder.join(format!("{name}.lnk")), game)?;
     }
-    // Both name themselves in the program part, which comes before the packed files.
-    let mut start = Vec::new();
-    File::open(setup)?.take(16 << 20).read_to_end(&mut start)?;
-    let has = |mark: &[u8]| start.windows(mark.len()).any(|w| w == mark);
-    Ok(if has(b"JR.Inno.Setup") {
-        Some(format!("/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=\"{into}\""))
-    } else if has(b"Nullsoft.NSIS.exehead") {
-        Some(format!("/S /D={into}")) // has to come last, and without quotes
-    } else {
-        None
-    })
+    Ok(())
+}
+
+fn shortcut(at: &Path, game: &Path) -> anyhow::Result<()> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); // may have been done on this thread before
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        link.SetPath(&HSTRING::from(game))?;
+        link.SetWorkingDirectory(&HSTRING::from(game.parent().unwrap_or(game)))?;
+        link.cast::<IPersistFile>()?.Save(&HSTRING::from(at), true)?;
+    }
+    Ok(())
+}
+
+/// Marks a program as downloaded, so Windows checks it like anything else from the internet.
+pub fn mark(program: &Path) -> io::Result<()> {
+    let mut mark = program.as_os_str().to_owned();
+    mark.push(":Zone.Identifier");
+    fs::write(&mark, "[ZoneTransfer]\r\nZoneId=3\r\n").or_else(|e| if program.exists() { Ok(()) } else { Err(e) }) // USB sticks can't be marked
+}
+
+/// Takes a disc image out of its drive, if it's in one.
+pub fn eject(iso: &Path) {
+    if name_of(iso).ends_with(".iso") {
+        let _ = on_disc(iso, "[void](Dismount-DiskImage -ImagePath $p)");
+    }
 }
 
 /// The program to start for a setup. A disc image is put in a drive first.
 fn ready(setup: &Path) -> anyhow::Result<PathBuf> {
-    // Marked as downloaded, so Windows checks it like anything else from the internet.
-    let mut mark = setup.as_os_str().to_owned();
-    mark.push(":Zone.Identifier");
-    fs::write(&mark, "[ZoneTransfer]\r\nZoneId=3\r\n").or_else(|e| if setup.exists() { Ok(()) } else { Err(e) })?; // USB sticks can't be marked
+    mark(setup)?;
     if !name_of(setup).ends_with(".iso") {
         return Ok(setup.into());
     }
@@ -332,14 +415,14 @@ pub fn free_space(folder: &Path) -> Option<u64> {
     folder.ancestors().find_map(|p| fs4::available_space(p).ok())
 }
 
-/// Starts a program the way Explorer does, with Windows' own questions. With `wait`, returns once it has ended well.
-fn launch(path: &Path, args: &str, wait: bool) -> anyhow::Result<()> {
-    let (file, args, folder) = (HSTRING::from(path), HSTRING::from(args), HSTRING::from(path.parent().unwrap_or(path)));
+/// Starts a program the way Explorer does, with Windows' own questions. Returns its exit code once it has
+/// ended, or None when no program was started.
+fn launch(path: &Path) -> anyhow::Result<Option<u32>> {
+    let (file, folder) = (HSTRING::from(path), HSTRING::from(path.parent().unwrap_or(path)));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of_val(&SHELLEXECUTEINFOW::default()) as u32,
         fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
         lpFile: PCWSTR(file.as_ptr()),
-        lpParameters: PCWSTR(args.as_ptr()),
         lpDirectory: PCWSTR(folder.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
@@ -349,19 +432,15 @@ fn launch(path: &Path, args: &str, wait: bool) -> anyhow::Result<()> {
         return Err(e).with_context(|| format!("Windows couldn't start {}", path.display()));
     }
     if info.hProcess.is_invalid() {
-        ensure!(!wait, "Windows started the setup, but WTD can't follow it");
-        return Ok(()); // a folder, say
+        return Ok(None); // a folder, say
     }
     let mut code = 0;
     unsafe {
-        if wait {
-            ensure!(WaitForSingleObject(info.hProcess, INFINITE) == WAIT_OBJECT_0, "WTD lost track of the setup");
-            GetExitCodeProcess(info.hProcess, &mut code)?;
-        }
+        let ended = WaitForSingleObject(info.hProcess, INFINITE) == WAIT_OBJECT_0 && GetExitCodeProcess(info.hProcess, &mut code).is_ok();
         let _ = CloseHandle(info.hProcess);
+        ensure!(ended, "WTD lost track of the setup");
     }
-    ensure!(code == 0, "The setup stopped before it was done (code {code}). Try Run setup instead");
-    Ok(())
+    Ok(Some(code))
 }
 
 #[cfg(test)]
@@ -498,20 +577,55 @@ mod tests {
     }
 
     #[test]
-    fn knows_the_kinds_of_setup() {
+    fn installs_a_game_without_a_setup() {
         let dir = tempfile::tempdir().unwrap();
-        let args = |mark: &[u8], into: &str| quiet_args(&put(dir.path().join("setup.exe"), &[b"MZ..", mark, b".."].concat()), Path::new(into));
-        assert_eq!(args(b"JR.Inno.Setup", r"D:\My Games\X\").unwrap().unwrap(), r#"/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="D:\My Games\X""#);
-        assert_eq!(args(b"Nullsoft.NSIS.exehead", r"D:\My Games\X").unwrap().unwrap(), r"/S /D=D:\My Games\X");
-        assert_eq!(args(b"InstallShield", r"D:\X").unwrap(), None);
-        assert!(args(b"JR.Inno.Setup", r#"D:\X" /LOG="C:\y"#).is_err() && args(b"JR.Inno.Setup", "Games").is_err());
+        let d = dir.path();
+        let make = |root: &Path| {
+            put(root.join("Game v1/data/deep/tool.exe"), &[0; 90]);
+            put(root.join("Game v1/data/levels.bin"), &noise(300_000));
+            put(root.join("Game v1/_Redist/vcredist.exe"), &[0; 90]);
+            put(root.join("Game v1/UnityCrashHandler64.exe"), &[0; 90]);
+            put(root.join("Game v1/small.exe"), b"1");
+            put(root.join("Game v1/Game.exe"), b"12");
+            files_in(root)
+        };
+        let whole = |into: &Path| files_in(into).len() == 6 && size_of(into) == 300_273;
+
+        // Downloaded files are copied, and stay.
+        let files = make(&d.join("dl"));
+        let game = find_game(&files).unwrap();
+        assert!(game.ends_with("Game.exe"));
+        let into = d.join("Games").join("One");
+        fs::create_dir_all(&into).unwrap(); // an empty folder is fine
+        assert_eq!(place(&files, &game, None, &into).unwrap(), into.join("Game.exe"));
+        assert!(whole(&into) && whole(&d.join("dl")) && !unfinished(&into).exists());
+        // Never over something else, and nothing is left when it goes wrong.
+        assert!(place(&files, &game, None, &into).unwrap_err().to_string().contains("already something"));
+        let mut gone = files.clone();
+        gone.push(d.join("dl/Game v1/gone.bin"));
+        let two = d.join("Games").join("Two");
+        assert!(place(&gone, &game, None, &two).is_err() && !two.exists() && !unfinished(&two).exists());
+        assert!(place(&files, &game, None, Path::new("Games")).is_err());
+
+        // Unpacked ones are moved.
+        let unpacked = d.join("Unpacked");
+        let files = make(&unpacked);
+        let game = find_game(&files).unwrap();
+        assert_eq!(place(&files, &game, Some(&unpacked), &two).unwrap(), two.join("Game.exe"));
+        assert!(whole(&two) && !unpacked.exists());
+
+        assert_eq!(find_game(&[put(d.join("film.mkv"), b""), put(d.join("setup.exe"), b"")]), None);
+        let link = d.join("Spël [1].lnk");
+        shortcut(&link, &two.join("Game.exe")).unwrap();
+        assert!(fs::metadata(link).unwrap().len() > 100);
     }
 
-    /// Works what WTD_TEST_SETUP names, into WTD_TEST_INTO. Run by hand.
     #[test]
-    #[ignore]
-    fn installs() {
-        let path = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
-        assert!(install(&path("WTD_TEST_SETUP"), &path("WTD_TEST_INTO")).unwrap());
+    fn tells_how_a_setup_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        for code in [0, 2] {
+            let setup = put(dir.path().join(format!("{code}.cmd")), format!("@exit {code}").as_bytes());
+            assert_eq!(launch(&setup).unwrap(), Some(code));
+        }
     }
 }

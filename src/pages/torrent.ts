@@ -67,7 +67,7 @@ export const renderTorrent: PageRender = (el, route) => {
 
   function drawActions(t: Torrent): void {
     const at = phase(t);
-    const key = `${at} ${settings?.seed} ${extras?.setup} ${extras?.can_unpack}`;
+    const key = `${at} ${settings?.seed} ${extras?.setup} ${extras?.can_unpack} ${extras?.has_game}`;
     if (key === drawn) return; // buttons stay put, so a click is never lost
     drawn = key;
     const main = (glyph: string, label: string, go: () => void) => {
@@ -84,7 +84,7 @@ export const renderTorrent: PageRender = (el, route) => {
     if (at === "unpacking") buttons = [button("Stop unpacking", () => act(api.stopUnpacking(id)))];
     else if (at === "installing") buttons = [button("Open folder", openFolder)];
     else {
-      const next = !!(extras?.setup || extras?.can_unpack) && wide(ICONS.download, "Install", () => last && extras && act(installTorrent(last, extras)));
+      const next = !!(extras?.setup || extras?.can_unpack || extras?.has_game) && wide(ICONS.download, "Install", () => last && extras && act(installTorrent(last, extras)));
       buttons = [
         next,
         at === "paused" || at === "failed"
@@ -93,7 +93,6 @@ export const renderTorrent: PageRender = (el, route) => {
         done && !next ? main(ICONS.folder, "Open folder", openFolder) : button("Open folder", openFolder),
         done && settings?.seed && button("Share", resume),
         extras?.can_unpack && button("Unpack", () => act(api.unpack(id))),
-        !!extras?.setup && button("Run setup", () => act(api.runSetup(id))),
         button("Remove", () => last && void remove(last)),
       ];
     }

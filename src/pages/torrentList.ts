@@ -47,7 +47,7 @@ function torrentCard(id: string): Card {
           : at === "paused" || at === "failed"
             ? [iconButton(ICONS.play, at === "failed" ? "Retry" : "Resume", () => act(api.resume(id)))]
             : [
-                extras && (extras.setup || extras.can_unpack) && button("Install", () => act(installTorrent(last, extras)), "btn accent"),
+                extras && (extras.setup || extras.can_unpack || extras.has_game) && button("Install", () => act(installTorrent(last, extras)), "btn accent"),
                 at === "done" ? folder : iconButton(ICONS.pause, at === "sharing" ? "Stop sharing" : "Pause", () => act(api.pause(id))),
               ];
     controls.replaceChildren(...buttons.filter((b) => b instanceof HTMLElement));
@@ -73,7 +73,7 @@ function torrentCard(id: string): Card {
       void animate(glyph, POP);
       progress.style.display = at === "done" || at === "sharing" ? "none" : "";
       drawControls(null);
-      void extrasOf(t).then((x) => x && now === at && (x.setup || x.can_unpack) && drawControls(x));
+      void extrasOf(t).then((x) => x && now === at && (x.setup || x.can_unpack || x.has_game) && drawControls(x));
     },
   };
 }

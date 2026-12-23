@@ -42,6 +42,7 @@ it("shows unpacking and installing over the state", () => {
   expect(detail(t({ state: "done", unpacking: 42 }))).toBe("Unpacking · 42%");
   expect(percent(t({ state: "done", unpacking: 42 }))).toBe(42);
   expect(detail(t({ state: "done", installing: 3 * MB }))).toBe("Installing · 3 MB written");
+  expect(detail(t({ state: "done", installing: 0 }))).toBe("Installing");
   expect([phase(t({ unpacking: 0 })), phase(t({ installing: 0 })), phase(t({}))]).toEqual(["unpacking", "installing", "downloading"]);
 });
 
